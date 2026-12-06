@@ -116,7 +116,7 @@ def extract_pointwise_camera_projection(
     )
 
 
-def save_lidar(root_dir, seq_path, seq_save_dir):
+def save_lidar(root_dir, seq_path, seq_save_dir, frame_stride=1):
     """Process and save LiDAR data for a single sequence."""
     track_info, track_camera_visible, trajectory = load_track(seq_save_dir)
     extrinsics, intrinsics = load_calibration(seq_save_dir)
@@ -163,6 +163,8 @@ def save_lidar(root_dir, seq_path, seq_save_dir):
             pointcloud_actor[track_id]["camera_mask"] = []
     print("Processing LiDAR data...")
     for frame_id, (_, v) in tqdm(enumerate(vehicle_pose_df.iterrows())):
+        if frame_id % frame_stride:
+            continue
         xyzs = []
         camera_projections = []
         missing_xyzs = []
