@@ -77,16 +77,30 @@ class GeoDiTBlock(nn.Module):
         values = (
             self.modulation.to(dtype=t_mod.dtype, device=t_mod.device) + t_mod
         ).chunk(6, dim=2)
-        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
-            value.squeeze(2) for value in values
-        )
-        input_x = modulate(self.norm1(x), shift_msa, scale_msa)
+        if t_mod.shape[1] == x.shape[1]:
+            shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = (
+                value.squeeze(2) for value in values
+            )
+            input_x = modulate(self.norm1(x), shift_msa, scale_msa)
+            residual = self.self_attn(input_x, freqs)
+            residual = residual + self.cam_self_attn(input_x, control_camera_dit_input)
+            x = self.gate(x, gate_msa, residual)
+            x = x + self.cross_attn(self.norm3(x), context)
+            input_mlp = modulate(self.norm2(x), shift_mlp, scale_mlp)
+            return self.gate(x, gate_mlp, self.ffn(input_mlp))
+
+        # Group spatial patches so timestep modulation can broadcast per frame.
+        # Dense per-token modulation is the same layout with one patch per group.
+        groups = t_mod.shape[1]
+        shift_msa, scale_msa, gate_msa, shift_mlp, scale_mlp, gate_mlp = values
+        input_x = modulate(self.norm1(x).unflatten(1, (groups, -1)), shift_msa, scale_msa).flatten(1, 2)
         residual = self.self_attn(input_x, freqs)
         residual = residual + self.cam_self_attn(input_x, control_camera_dit_input)
-        x = self.gate(x, gate_msa, residual)
+        x = self.gate(x.unflatten(1, (groups, -1)), gate_msa, residual.unflatten(1, (groups, -1))).flatten(1, 2)
         x = x + self.cross_attn(self.norm3(x), context)
-        input_mlp = modulate(self.norm2(x), shift_mlp, scale_mlp)
-        return self.gate(x, gate_mlp, self.ffn(input_mlp))
+        input_mlp = modulate(self.norm2(x).unflatten(1, (groups, -1)), shift_mlp, scale_mlp).flatten(1, 2)
+        output_mlp = self.ffn(input_mlp).unflatten(1, (groups, -1))
+        return self.gate(x.unflatten(1, (groups, -1)), gate_mlp, output_mlp).flatten(1, 2)
 
 
 class StreetNVSModel(nn.Module):

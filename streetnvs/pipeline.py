@@ -219,6 +219,7 @@ def model_fn_wan_video(
     control_camera_dit_input,
     camref_temporal_ids,
     cond_scale=1.0,
+    negative_context=None,
     **kwargs,
 ):
     n_clean_prefix = len(camref_temporal_ids) + 1
@@ -239,7 +240,12 @@ def model_fn_wan_video(
         sinusoidal_embedding_1d(geo_dit.freq_dim, timestep_tok).unsqueeze(0)
     )
     t_mod = geo_dit.time_projection(t).unflatten(2, (6, geo_dit.dim))
+    if negative_context is not None:
+        # All spatial patches in a latent frame have the same diffusion timestep.
+        t_mod = t_mod[:, ::hw].contiguous()
     context = geo_dit.text_embedding(context)
+    if negative_context is not None:
+        negative_context = geo_dit.text_embedding(negative_context)
     x, cond_x = geo_dit.patchify(latents, cond_context)
     x = x + cond_x * cond_scale
     f, h, w = x.shape[2:]
@@ -278,7 +284,13 @@ def model_fn_wan_video(
     )
     freqs = torch.cat([ref_freqs, target_freqs], dim=0)
     precompute_prope_apply_fns(geo_dit, control_camera_dit_input)
+    if negative_context is not None:
+        negative_x = x
     for block in geo_dit.geo_dit_blocks:
         x = block(x, context, t_mod, freqs, control_camera_dit_input)
-    x = geo_dit.head(x, t)
-    return geo_dit.unpatchify(x, (f, h, w))
+        if negative_context is not None:
+            negative_x = block(negative_x, negative_context, t_mod, freqs, control_camera_dit_input)
+    result = geo_dit.unpatchify(geo_dit.head(x, t), (f, h, w))
+    if negative_context is None:
+        return result
+    return result, geo_dit.unpatchify(geo_dit.head(negative_x, t), (f, h, w))
